@@ -127,6 +127,13 @@ export async function handler(event) {
       return json(200, { ok: true });
     }
 
+    match = path.match(/^\/api\/admin\/moments\/([A-Za-z0-9-]{1,36})\/photos\/arrangement$/);
+    if (method === "PUT" && match) {
+      await arrangePhotos(recordId(match[1]), body(event));
+      await writeSiteData();
+      return json(200, { ok: true });
+    }
+
     match = path.match(/^\/api\/admin\/moments\/([A-Za-z0-9-]{1,36})\/photos\/([A-Za-z0-9-]{1,36})$/);
     if (method === "DELETE" && match) {
       await removePhoto(recordId(match[1]), recordId(match[2]));
@@ -284,6 +291,27 @@ async function reorderPhotos(momentId, order) {
   await Promise.all(order.map((id, sortOrder) => ddb.send(new UpdateCommand({ TableName: table(), Key: photoKey(momentId, id), UpdateExpression: "SET sortOrder = :value", ExpressionAttributeValues: { ":value": sortOrder } }))));
 }
 
+// Saves order and per-photo layout together. Photos without a stored layout
+// (all records created before layouts existed) are read as "auto".
+async function arrangePhotos(momentId, payload) {
+  if (!await getMoment(momentId)) throw new HttpError(404, "找不到这条记录。");
+  const existing = await photoItems(momentId);
+  const arrangement = validateArrangement(payload, existing.map(({ id }) => id));
+  const current = new Map(existing.map((item) => [item.id, item]));
+  await Promise.all(arrangement.map(({ id, sortOrder, layout }) => {
+    const item = current.get(id);
+    if (item.sortOrder === sortOrder && (layout === undefined || normalizeLayout(item.layout) === layout)) return null;
+    return ddb.send(new UpdateCommand({ TableName: table(), Key: photoKey(momentId, id),
+      UpdateExpression: layout === undefined ? "SET sortOrder = :order" : "SET sortOrder = :order, layout = :layout",
+      ConditionExpression: "attribute_exists(pk)",
+      ExpressionAttributeValues: layout === undefined ? { ":order": sortOrder } : { ":order": sortOrder, ":layout": layout },
+    })).catch((error) => {
+      if (error.name === "ConditionalCheckFailedException") throw new HttpError(409, "照片列表已变化，请刷新后再保存。");
+      throw error;
+    });
+  }));
+}
+
 async function removePhoto(momentId, photoId) {
   const moment = await getMoment(momentId);
   if (!moment) throw new HttpError(404, "找不到这条记录。");
@@ -381,7 +409,7 @@ function publicMoment(meta, items) {
   const moment = stripInternal(meta);
   return { ...moment, photos: items.sort((a, b) => a.sortOrder - b.sortOrder).map((item) => {
     const photo = stripInternal(item);
-    return { ...photo, webUrl: objectPath(photo.webKey), thumbnailUrl: photo.thumbnailKey ? objectPath(photo.thumbnailKey) : null };
+    return { ...photo, layout: normalizeLayout(photo.layout), webUrl: objectPath(photo.webKey), thumbnailUrl: photo.thumbnailKey ? objectPath(photo.thumbnailKey) : null };
   }) };
 }
 
@@ -408,6 +436,34 @@ export function validateMomentInput(value) {
   const date = text(value.date, 10, true);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) throw new HttpError(400, "日期无效。");
   return { date, title: text(value.title, 160), location: text(value.location, 160), caption: text(value.caption, 10000) };
+}
+
+export const photoLayouts = Object.freeze(["auto", "large", "small", "pair", "portrait", "series"]);
+
+export function normalizeLayout(value) {
+  return photoLayouts.includes(value) ? value : "auto";
+}
+
+/**
+ * `order` must list every current photo exactly once (stale editors get 409).
+ * `layouts` is an optional map of photoId → layout; omitted photos keep theirs.
+ */
+export function validateArrangement(value, existingIds) {
+  if (!value || typeof value !== "object" || !Array.isArray(value.order)) throw new HttpError(400, "照片排版无效。");
+  const { order } = value;
+  if (order.length > 500 || order.some((id) => typeof id !== "string" || !/^[A-Za-z0-9-]{1,36}$/.test(id)) || new Set(order).size !== order.length) {
+    throw new HttpError(400, "照片顺序无效。");
+  }
+  if (order.length !== existingIds.length || order.some((id) => !existingIds.includes(id))) {
+    throw new HttpError(409, "照片列表已变化，请刷新后再保存。");
+  }
+  const layouts = value.layouts ?? {};
+  if (!layouts || typeof layouts !== "object" || Array.isArray(layouts)) throw new HttpError(400, "照片排版无效。");
+  for (const [id, layout] of Object.entries(layouts)) {
+    if (!order.includes(id)) throw new HttpError(409, "照片列表已变化，请刷新后再保存。");
+    if (!photoLayouts.includes(layout)) throw new HttpError(400, "排版选项无效。");
+  }
+  return order.map((id, sortOrder) => ({ id, sortOrder, layout: Object.hasOwn(layouts, id) ? layouts[id] : undefined }));
 }
 
 export function parseUploadBatch(value) {

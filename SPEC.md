@@ -37,8 +37,21 @@ interaction.
 
 ## Public experience
 
-- The approved Phase 1 public visual design is frozen unless an explicit design
-  change is requested.
+- The approved public visual design is frozen unless an explicit design change
+  is requested. The current approved design is revision B (approved by the
+  product owner in December 2026):
+  - the first ready Photo of the newest published Moment is the page cover,
+    shown complete, with a small serif site name and a light `Index` control
+    with a dark-red dot above it, and the Moment title on the left and
+    location/date on the right below it (wrapping when space is short);
+  - no subtitle, slogan, per-photo sequence numbers, floating capsule controls
+    or prominent statistics;
+  - earlier Moments remain a collapsible contents list with small thumbnails,
+    deep-linkable by anchor and fully keyboard operable;
+  - paired photographs stack vertically on small screens.
+- Location display may normalize known spellings (for example `tianjin` →
+  `Tianjin`) and hide placeholder values such as `Development only` in the
+  presentation layer only; stored data is never rewritten for display.
 - The design must remain minimal, with generous whitespace and a warm off-white
   background.
 - Photographs should normally retain their complete aspect ratio and must not
@@ -68,6 +81,14 @@ interaction.
 - Browser upload progress is transient UI state. Durable processing state must
   survive refreshes and be stored or recoverable server-side.
 - Publishing must be blocked when a Moment has no ready Photos.
+- Administrators can choose a presentation layout for each Photo: automatic
+  (the default rhythm; Photos without a stored choice use it), single large,
+  single small, paired with the next Photo, single portrait, or continuous
+  series (consecutive series Photos are set together with tighter spacing).
+  Layouts never crop, reorder, or hide Photos; a pair without a following
+  ready Photo falls back to a single small image. Only ready Photos take part
+  in layout. The admin preview, the published manifest and the public site
+  must use the same layout rules.
 
 ## Storage and delivery boundaries
 

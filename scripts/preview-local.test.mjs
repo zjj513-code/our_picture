@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-const origin = 'http://127.0.0.1:3000';
+const origin = `http://127.0.0.1:${Number(process.env.PREVIEW_PORT) || 3000}`;
 async function call(path, method = 'GET', body) {
   const response = await fetch(origin + path, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
   return { status: response.status, body: await response.json() };
@@ -15,5 +15,25 @@ try {
   assert.equal((await call(path + '/photos/reorder', 'PUT', { order: ['unknown'] })).status, 400);
 } finally {
   assert.equal((await call(`/api/admin/moments/${id}`, 'DELETE')).status, 200);
+}
+// Photo layouts: legacy photos read as auto; saved layouts reach the public manifest.
+const sample = (await call('/site-data.json')).body.moments.find((item) => item.photos.length >= 3);
+assert.ok(sample, 'sample data needs a published moment with three photos');
+const samplePath = `/api/admin/moments/${sample.id}`;
+const original = (await call(samplePath)).body.photos;
+assert.ok(original.every((photo) => typeof photo.layout === 'string'));
+const order = original.map((photo) => photo.id);
+try {
+  assert.equal((await call(samplePath + '/photos/arrangement', 'PUT', { order: order.slice(1) })).status, 409);
+  assert.equal((await call(samplePath + '/photos/arrangement', 'PUT', { order, layouts: { [order[0]]: 'giant' } })).status, 400);
+  const reversed = [...order].reverse();
+  assert.equal((await call(samplePath + '/photos/arrangement', 'PUT', { order: reversed, layouts: { [reversed[0]]: 'pair', [reversed[1]]: 'series' } })).status, 200);
+  const saved = (await call(samplePath)).body.photos;
+  assert.deepEqual(saved.map((photo) => photo.id), reversed);
+  assert.equal(saved[0].layout, 'pair');
+  const published = (await call('/site-data.json')).body.moments.find((item) => item.id === sample.id);
+  assert.deepEqual(published.photos.map((photo) => `${photo.id}:${photo.layout}`), saved.map((photo) => `${photo.id}:${photo.layout}`));
+} finally {
+  assert.equal((await call(samplePath + '/photos/arrangement', 'PUT', { order, layouts: Object.fromEntries(original.map((photo) => [photo.id, photo.layout])) })).status, 200);
 }
 console.log('Local preview checks passed');

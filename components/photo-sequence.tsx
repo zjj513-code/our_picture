@@ -1,118 +1,101 @@
+import type { CSSProperties } from "react";
+import { aspectRatio, isPortrait, type Spread } from "@/lib/photo-layout";
 import type { Photo } from "@/lib/types";
 
 type PhotoSequenceProps = {
-  photos: Photo[];
+  spreads: Spread<Photo>[];
+  /** Load the first image eagerly (only when it is near the top of the page). */
   priority?: boolean;
 };
 
-type Spread = {
-  kind: "single-large" | "single-narrow" | "pair";
-  photos: Photo[];
+const mobile = "(max-width: 820px) calc(100vw - 40px)";
+const spreadSizes: Record<Spread["kind"], string> = {
+  cover: `${mobile}, 1090px`,
+  "single-large": `${mobile}, 1090px`,
+  "single-narrow": `${mobile}, 780px`,
+  "single-portrait": `${mobile}, 520px`,
+  pair: `${mobile}, 540px`,
+  series: `${mobile}, 400px`,
 };
 
-const rhythm: Spread["kind"][] = [
-  "single-large",
-  "pair",
-  "single-large",
-  "pair",
-  "single-narrow",
-];
-
-export function PhotoSequence({ photos, priority = false }: PhotoSequenceProps) {
-  const spreads = createSpreads(photos);
-  const total = String(photos.length).padStart(2, "0");
-
+export function PhotoSequence({ spreads, priority = false }: PhotoSequenceProps) {
+  if (spreads.length === 0) return null;
   return (
     <div className="photo-sequence">
       {spreads.map((spread, spreadIndex) => (
-        <div
+        <PhotoSpread
           key={spread.photos.map((photo) => photo.id).join("-")}
-          className={`photo-spread photo-spread--${spread.kind}`}
-          data-spread={spread.kind}
-        >
-          {spread.photos.map((photo, photoIndex) => (
-            <figure
-              key={photo.id}
-              className={`photo-frame${
-                photo.width !== null &&
-                photo.height !== null &&
-                photo.height > photo.width
-                  ? " photo-frame--portrait"
-                  : ""
-              }`}
-            >
-              <picture>
-                {photo.thumbnailUrl ? (
-                  <source
-                    media="(max-width: 820px)"
-                    srcSet={`${photo.thumbnailUrl} 768w, ${photo.webUrl} 1536w`}
-                    sizes="calc(100vw - 32px)"
-                  />
-                ) : null}
-                <img
-                  src={photo.webUrl}
-                  srcSet={
-                    photo.thumbnailUrl
-                      ? `${photo.thumbnailUrl} 768w, ${photo.webUrl} 1536w`
-                      : undefined
-                  }
-                  sizes={
-                    spread.kind === "pair"
-                      ? "(max-width: 820px) calc(100vw - 32px), 460px"
-                      : spread.kind === "single-narrow"
-                        ? "(max-width: 820px) calc(100vw - 32px), 760px"
-                        : "(max-width: 820px) calc(100vw - 32px), 960px"
-                  }
-                  width={photo.width ?? 1536}
-                  height={photo.height ?? 1024}
-                  alt={photo.altText ?? ""}
-                  loading={
-                    priority && spreadIndex === 0 && photoIndex === 0
-                      ? "eager"
-                      : "lazy"
-                  }
-                  fetchPriority={
-                    priority && spreadIndex === 0 && photoIndex === 0
-                      ? "high"
-                      : "auto"
-                  }
-                  decoding="async"
-                />
-              </picture>
-              <figcaption className="photo-number">
-                {String(photos.indexOf(photo) + 1).padStart(2, "0")} / {total}
-              </figcaption>
-            </figure>
-          ))}
-        </div>
+          spread={spread}
+          priority={priority && spreadIndex === 0}
+        />
       ))}
     </div>
   );
 }
 
-function createSpreads(photos: Photo[]): Spread[] {
-  const spreads: Spread[] = [];
-  let photoIndex = 0;
-  let rhythmIndex = 0;
-
-  while (photoIndex < photos.length) {
-    const requestedKind = rhythm[rhythmIndex % rhythm.length];
-    const hasPair = requestedKind === "pair" && photoIndex + 1 < photos.length;
-    const kind = hasPair
-      ? "pair"
-      : requestedKind === "pair"
-        ? "single-narrow"
-        : requestedKind;
-    const spreadSize = kind === "pair" ? 2 : 1;
-
-    spreads.push({
-      kind,
-      photos: photos.slice(photoIndex, photoIndex + spreadSize),
-    });
-
-    photoIndex += spreadSize;
-    rhythmIndex += 1;
+export function PhotoSpread({ spread, priority = false }: { spread: Spread<Photo>; priority?: boolean }) {
+  if (spread.kind === "series" && spread.rows) {
+    return (
+      <div className="photo-spread photo-spread--series" data-spread="series">
+        {spread.rows.map((row, rowIndex) => (
+          <div key={row.map(({ id }) => id).join("-")} className="photo-series-row">
+            {row.map((photo, photoIndex) => (
+              <PhotoFigure
+                key={photo.id}
+                photo={photo}
+                sizes={`${mobile}, ${Math.round(1090 / row.length)}px`}
+                eager={priority && rowIndex === 0 && photoIndex === 0}
+                style={{ flexGrow: aspectRatio(photo), flexBasis: 0 }}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    );
   }
 
-  return spreads;
+  return (
+    <div className={`photo-spread photo-spread--${spread.kind}`} data-spread={spread.kind}>
+      {spread.photos.map((photo, photoIndex) => (
+        <PhotoFigure
+          key={photo.id}
+          photo={photo}
+          sizes={spreadSizes[spread.kind]}
+          eager={priority && photoIndex === 0}
+        />
+      ))}
+    </div>
+  );
+}
+
+function PhotoFigure({
+  photo,
+  sizes,
+  eager,
+  style,
+}: {
+  photo: Photo;
+  sizes: string;
+  eager: boolean;
+  style?: CSSProperties;
+}) {
+  return (
+    <figure
+      className={`photo-frame${isPortrait(photo) ? " photo-frame--portrait" : ""}`}
+      style={style}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element -- static export; derivatives are pre-sized */}
+      <img
+        src={photo.webUrl}
+        srcSet={photo.thumbnailUrl ? `${photo.thumbnailUrl} 768w, ${photo.webUrl} 1536w` : undefined}
+        sizes={photo.thumbnailUrl ? sizes : undefined}
+        width={photo.width ?? 1536}
+        height={photo.height ?? 1024}
+        alt={photo.altText ?? ""}
+        loading={eager ? "eager" : "lazy"}
+        fetchPriority={eager ? "high" : "auto"}
+        decoding="async"
+      />
+    </figure>
+  );
 }

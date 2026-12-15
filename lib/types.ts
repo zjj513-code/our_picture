@@ -1,5 +1,7 @@
 export type MomentStatus = "draft" | "published";
 export type PhotoStatus = "pending" | "processing" | "ready" | "failed";
+/** Stored per Photo. A missing value (records created before layouts existed) means "auto". */
+export type PhotoLayout = "auto" | "large" | "small" | "pair" | "portrait" | "series";
 
 export type Photo = {
   id: string;
@@ -20,6 +22,7 @@ export type Photo = {
   height: number | null;
   altText: string | null;
   sortOrder: number;
+  layout?: PhotoLayout | null;
   createdAt: string;
 };
 

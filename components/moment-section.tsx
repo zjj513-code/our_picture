@@ -1,78 +1,56 @@
-import { PhotoSequence } from "@/components/photo-sequence";
+import { PhotoSequence, PhotoSpread } from "@/components/photo-sequence";
+import { displayLocation, formatMomentDate } from "@/lib/display";
+import { createSpreads } from "@/lib/photo-layout";
 import type { Moment } from "@/lib/types";
 
 type MomentSectionProps = {
   moment: Moment;
+  /** "cover": newest Moment, first photo is the page cover. */
+  variant?: "cover" | "open" | "collapsed";
   priority?: boolean;
-  expanded?: boolean;
   onToggle?: () => void;
 };
 
-const fullDateFormatter = new Intl.DateTimeFormat("en-GB", {
-  day: "2-digit",
-  month: "short",
-  year: "numeric",
-  timeZone: "UTC",
-});
-
 export function MomentSection({
   moment,
+  variant = "open",
   priority = false,
-  expanded = true,
   onToggle,
 }: MomentSectionProps) {
-  const orderedPhotos = [...moment.photos].sort(
-    (first, second) => first.sortOrder - second.sortOrder,
-  );
-  const headingId = `${moment.id}-date`;
+  const photos = [...moment.photos].sort((first, second) => first.sortOrder - second.sortOrder);
+  const headingId = `${moment.id}-title`;
   const photosId = `${moment.id}-photos`;
-  const collapsible = Boolean(onToggle);
-  const collapsed = collapsible && !expanded;
-  const formattedDate = formatMomentDate(moment.date);
-  const summaryTitle = moment.title || moment.location;
-  const summaryLocation = moment.title ? moment.location : null;
-  const photoCount = `${orderedPhotos.length} ${orderedPhotos.length === 1 ? "PHOTO" : "PHOTOS"}`;
+  const location = displayLocation(moment.location);
+  const date = formatMomentDate(moment.date);
+  const title = moment.title?.trim() || location;
+  const metaLocation = moment.title?.trim() ? location : null;
 
   const toggle = () => {
     onToggle?.();
-    if (expanded) {
-      window.setTimeout(() => {
-        document.getElementById(moment.id)?.scrollIntoView();
-      }, 0);
+    if (variant === "open") {
+      window.setTimeout(() => document.getElementById(moment.id)?.scrollIntoView(), 0);
     }
   };
 
-  return (
-    <section
-      id={moment.id}
-      className={`moment${collapsed ? " moment--collapsed" : ""}`}
-      aria-labelledby={headingId}
-      data-moment-date={moment.date}
-    >
-      <header className={`moment-header${collapsed ? " moment-header--collapsed" : ""}`}>
-        {collapsed ? (
+  if (variant === "collapsed") {
+    return (
+      <section id={moment.id} className="moment moment--collapsed" aria-labelledby={headingId} data-moment-date={moment.date}>
+        <h3 className="moment-row-heading">
           <button
             type="button"
-            className="moment-date-toggle"
+            className="moment-row"
             aria-expanded="false"
             aria-controls={photosId}
             onClick={toggle}
           >
-            <span className="moment-summary-meta">
-              <time id={headingId} className="moment-date" dateTime={moment.date}>
-                {formattedDate}
-              </time>
-              <span className="moment-summary-count">{photoCount}</span>
-            </span>
-            <span className="moment-summary-title">
-              {summaryTitle || "Untitled"}
-              {summaryLocation ? (
-                <span className="moment-summary-location">{summaryLocation}</span>
-              ) : null}
+            <time className="moment-row-date" dateTime={moment.date}>{date}</time>
+            <span id={headingId} className="moment-row-title">
+              {title || "Untitled"}
+              {metaLocation ? <span className="moment-row-location">{metaLocation}</span> : null}
             </span>
             <span className="moment-thumbs" aria-hidden="true">
-              {orderedPhotos.slice(0, 3).map((photo) => (
-                // eslint-disable-next-line @next/next/no-img-element
+              {photos.slice(0, 3).map((photo) => (
+                // eslint-disable-next-line @next/next/no-img-element -- small contact-sheet thumbnails
                 <img
                   key={photo.id}
                   src={photo.thumbnailUrl ?? photo.webUrl}
@@ -84,61 +62,66 @@ export function MomentSection({
                 />
               ))}
             </span>
-            <span className="moment-date-toggle-mark" aria-hidden="true" />
+            <span className="moment-row-mark" aria-hidden="true" />
           </button>
-        ) : (
-          <>
-            <div className="moment-aside">
-              <p id={headingId} className="moment-date">
-                <time dateTime={moment.date}>{formattedDate}</time>
-              </p>
-              {moment.location ? (
-                <p className="moment-location">{moment.location}</p>
-              ) : null}
-              <p className="moment-meta">{photoCount}</p>
-              {collapsible ? (
-                <button
-                  type="button"
-                  className="moment-toggle moment-toggle--inline"
-                  aria-expanded="true"
-                  aria-controls={photosId}
-                  onClick={toggle}
-                >
-                  Close
-                </button>
-              ) : null}
-            </div>
-            <div className="moment-body">
-              {moment.title ? <h2 className="moment-title">{moment.title}</h2> : null}
-              {moment.caption ? (
-                <p className="moment-caption">{moment.caption}</p>
-              ) : null}
-            </div>
-          </>
-        )}
-      </header>
+        </h3>
+        <div id={photosId} hidden />
+      </section>
+    );
+  }
 
-      <div id={photosId} hidden={collapsed}>
-        {collapsed ? null : (
-          <PhotoSequence photos={orderedPhotos} priority={priority} />
-        )}
+  const spreads = createSpreads(photos, { cover: variant === "cover" });
+  const coverSpread = spreads[0]?.kind === "cover" ? spreads[0] : null;
+  const restSpreads = coverSpread ? spreads.slice(1) : spreads;
+  const Heading = variant === "cover" ? "h2" : "h3";
+  const heading = (
+    <header className="moment-heading">
+      <Heading id={headingId} className={title ? "moment-title" : "sr-only"}>
+        {title || date}
+      </Heading>
+      <p className="moment-meta">
+        {metaLocation ? <span className="moment-location">{metaLocation}</span> : null}
+        <time className="moment-date" dateTime={moment.date}>{date}</time>
+        {onToggle ? (
+          <button
+            type="button"
+            className="moment-close moment-close--top"
+            aria-expanded="true"
+            aria-controls={photosId}
+            onClick={toggle}
+          >
+            Close
+          </button>
+        ) : null}
+      </p>
+    </header>
+  );
+
+  return (
+    <section
+      id={moment.id}
+      className={`moment moment--${variant}`}
+      aria-labelledby={headingId}
+      data-moment-date={moment.date}
+    >
+      {coverSpread ? <PhotoSpread spread={coverSpread} priority={priority} /> : null}
+      {heading}
+      {moment.caption?.trim() ? <p className="moment-caption">{moment.caption.trim()}</p> : null}
+      <div id={photosId} className="moment-photos">
+        <PhotoSequence spreads={restSpreads} priority={priority && !coverSpread} />
       </div>
-
-      {collapsible && expanded ? (
+      {onToggle ? (
         <button
           type="button"
-          className="moment-toggle"
+          className="moment-close moment-close--bottom"
+          aria-label={`Close ${title || date}`}
           aria-expanded="true"
           aria-controls={photosId}
           onClick={toggle}
         >
-          Close moment
+          Close
         </button>
       ) : null}
     </section>
   );
-}
-
-function formatMomentDate(date: string) {
-  return fullDateFormatter.format(new Date(`${date}T00:00:00Z`)).toUpperCase();
 }

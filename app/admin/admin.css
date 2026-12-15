@@ -725,6 +725,135 @@
   font-size: 0.76rem;
 }
 
+/* ---------- Photo layout ---------- */
+
+.admin-arrangement {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 300px);
+  align-items: start;
+  gap: 28px;
+}
+
+.admin-layout-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.admin-layout-label {
+  color: var(--admin-muted);
+  font-size: 0.72rem;
+}
+
+.admin-layout-select {
+  min-height: 34px;
+  padding: 4px 28px 4px 10px;
+  border: 1px solid var(--admin-line-strong);
+  border-radius: 6px;
+  background: var(--admin-field);
+  color: var(--admin-ink);
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+.admin-layout-placement {
+  display: block;
+  margin-top: 6px;
+  color: var(--admin-muted);
+  font-size: 0.72rem;
+}
+
+.admin-layout-placement[data-warning] {
+  color: var(--admin-danger);
+}
+
+.admin-layout-help {
+  margin-top: 18px;
+  color: var(--admin-muted);
+  font-size: 0.78rem;
+  line-height: 1.6;
+}
+
+.admin-layout-help summary {
+  cursor: pointer;
+  color: var(--admin-text);
+}
+
+.admin-layout-help dl {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+}
+
+.admin-layout-help dl div {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  gap: 12px;
+}
+
+.admin-layout-help dt {
+  color: var(--admin-ink);
+}
+
+.admin-layout-help dd {
+  margin: 0;
+}
+
+.admin-layout-sketch {
+  position: sticky;
+  top: 88px;
+  padding: 16px;
+  border: 1px solid var(--admin-line);
+  border-radius: 8px;
+  background: var(--background);
+}
+
+.admin-layout-sketch-title {
+  margin: 0 0 14px;
+  color: var(--admin-muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+}
+
+.admin-sketch-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.admin-sketch-spread {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-inline: auto;
+}
+
+.admin-sketch-spread--pair .admin-sketch-row {
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.admin-sketch-row {
+  display: flex;
+  gap: 3px;
+}
+
+.admin-sketch-photo {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+
+.admin-sketch-photo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--photo-bed);
+}
+
 /* ---------- Preview ---------- */
 
 .admin-preview-bar {
@@ -790,6 +919,17 @@
   width: 100%;
   min-height: 46px;
   margin-top: 28px;
+}
+
+@media (max-width: 960px) {
+  .admin-arrangement {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-layout-sketch {
+    position: static;
+    max-width: 420px;
+  }
 }
 
 /* ---------- Small screens ---------- */
@@ -900,6 +1040,10 @@
   .admin-photo-controls {
     grid-column: 1 / -1;
     justify-content: flex-start;
+  }
+
+  .admin-sketch-page {
+    max-height: 50vh;
   }
 
   .admin-upload-item-heading {

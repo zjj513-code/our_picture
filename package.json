@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "test": "npm run build && node infrastructure/aws/api/test.mjs && node infrastructure/aws/lambda/test.mjs",
+    "test": "npm run build && node --experimental-strip-types lib/photo-layout.test.mjs && node infrastructure/aws/api/test.mjs && node infrastructure/aws/lambda/test.mjs",
     "lint": "eslint . --ignore-pattern .next",
     "deploy": "./scripts/deploy-serverless.sh"
   },

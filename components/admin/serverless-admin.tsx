@@ -20,6 +20,12 @@ export function ServerlessAdmin() {
   const [moment, setMoment] = useState<Moment | null>(null);
   const [view, setView] = useState<View>("list");
   const [message, setMessage] = useState("");
+  const [previewMode, setPreviewMode] = useState<"cover" | "open">("cover");
+  // The newest Moment (by the public sort order) uses its first photo as the page cover.
+  // A draft counts too, so the cover can be checked before publishing.
+  const isCover = moment
+    ? moments.slice(0, Math.max(0, moments.findIndex(({ id }) => id === moment.id))).every(({ status }) => status === "draft")
+    : false;
 
   const loadList = useCallback(async () => {
     try {
@@ -103,10 +109,16 @@ export function ServerlessAdmin() {
         ) : view === "preview" && moment ? (
           <>
             <div className="admin-heading-row">
-              <div><h1 className="admin-title">预览</h1><p className="admin-subtitle">仅显示当前已就绪的照片。</p></div>
-              <button className="admin-button" type="button" onClick={() => setView("edit")}>返回编辑</button>
+              <div><h1 className="admin-title">预览</h1><p className="admin-subtitle">显示已保存的内容，仅包含已就绪的照片。</p></div>
+              <div className="admin-actions">
+                <div className="admin-filters" role="group" aria-label="预览方式">
+                  <button type="button" aria-pressed={previewMode === "cover"} onClick={() => setPreviewMode("cover")}>首页封面</button>
+                  <button type="button" aria-pressed={previewMode === "open"} onClick={() => setPreviewMode("open")}>往期展开</button>
+                </div>
+                <button className="admin-button" type="button" onClick={() => setView("edit")}>返回编辑</button>
+              </div>
             </div>
-            <div className="admin-preview-page"><MomentSection moment={{ ...moment, photos: moment.photos.filter(({ status }) => status === "ready") }} priority /></div>
+            <div className="admin-preview-page" lang="en"><MomentSection moment={{ ...moment, photos: moment.photos.filter(({ status }) => status === "ready") }} variant={previewMode} priority /></div>
           </>
         ) : moment ? (
           <>
@@ -115,7 +127,7 @@ export function ServerlessAdmin() {
               moment={moment}
               submitLabel="保存内容"
               onCancel={() => { setView("list"); setMoment(null); setMessage(""); }}
-              onPreview={() => setView("preview")}
+              onPreview={() => { setPreviewMode(isCover ? "cover" : "open"); setView("preview"); }}
               onSave={async (input) => {
                 await api(`/api/admin/moments/${moment.id}`, { method: "PUT", body: input });
                 await refreshMoment();
@@ -132,9 +144,9 @@ export function ServerlessAdmin() {
               <PhotoUploadPanel momentId={moment.id} onChanged={refreshMoment} />
             </section>
             <section className="admin-section">
-              <h2 className="admin-section-title"><span>03</span> 照片顺序</h2><p className="admin-copy admin-section-help">拖动照片或使用上移、下移调整，完成后保存顺序。</p>
+              <h2 className="admin-section-title"><span>03</span> 照片顺序与排版</h2><p className="admin-copy admin-section-help">拖动照片或使用上移、下移调整顺序，为每张选择排版，右侧示意图实时更新；保存后预览与公开站一致。</p>
               {moment.photos.length ? (
-                <PhotoOrderEditor key={moment.photos.map(({ id, sortOrder }) => `${id}:${sortOrder}`).join("|")} momentId={moment.id} initialPhotos={moment.photos} onChanged={refreshMoment} />
+                <PhotoOrderEditor key={moment.photos.map(({ id, sortOrder, layout }) => `${id}:${sortOrder}:${layout ?? "auto"}`).join("|")} momentId={moment.id} initialPhotos={moment.photos} cover={isCover} onChanged={refreshMoment} />
               ) : <p className="admin-empty">还没有照片。</p>}
             </section>
           </>
