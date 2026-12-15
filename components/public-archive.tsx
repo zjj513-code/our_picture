@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { MomentSection } from "@/components/moment-section";
 import { TimelineOverlay } from "@/components/timeline-overlay";
 import type { Moment } from "@/lib/types";
@@ -29,7 +29,12 @@ export function PublicArchive() {
       .catch(() => setFailed(true));
   }, []);
 
-  const items = (moments ?? []).map(({ id, date }) => ({ id, date }));
+  const items = (moments ?? []).map(({ id, date, title, location }) => ({
+    id,
+    date,
+    title: title || location || "Untitled",
+  }));
+  const photoTotal = (moments ?? []).reduce((sum, { photos }) => sum + photos.length, 0);
   return (
     <>
       {moments ? (
@@ -43,7 +48,16 @@ export function PublicArchive() {
       <main id="photography-archive" className="archive-shell">
         <header className="archive-masthead">
           <h1>Our Pictures<span>A photographic journal</span></h1>
-          <span className="archive-edition">{moments ? `${String(moments.length).padStart(2, "0")} MOMENTS` : "ARCHIVE"}</span>
+          <p className="archive-edition">
+            {moments ? (
+              <>
+                <strong>{String(moments.length).padStart(2, "0")}</strong>
+                Moments · {photoTotal} photos
+              </>
+            ) : (
+              "Archive"
+            )}
+          </p>
         </header>
         {failed ? (
           <p className="archive-empty">Unable to load the archive.</p>
@@ -52,8 +66,13 @@ export function PublicArchive() {
         ) : moments.length > 0 ? (
           <div className="moment-list">
             {moments.map((moment, index) => (
+              <Fragment key={moment.id}>
+              {index === 1 ? (
+                <h2 className="archive-section-label">
+                  Earlier moments<span>{String(moments.length - 1).padStart(2, "0")}</span>
+                </h2>
+              ) : null}
               <MomentSection
-                key={moment.id}
                 moment={moment}
                 priority={index === 0}
                 expanded={index === 0 || expandedMomentId === moment.id}
@@ -66,12 +85,16 @@ export function PublicArchive() {
                         )
                 }
               />
+              </Fragment>
             ))}
           </div>
         ) : (
           <p className="archive-empty">No moments have been published yet.</p>
         )}
-        <footer className="archive-footer"><span>Our Pictures · Collected moments</span><a href="#photography-archive">BACK TO TOP ↑</a></footer>
+        <footer className="archive-footer">
+          <span>Our Pictures — collected moments, kept quietly.</span>
+          <a href="#photography-archive">Back to top ↑</a>
+        </footer>
       </main>
     </>
   );

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 type TimelineItem = {
   id: string;
   date: string;
+  title: string;
 };
 
 type TimelineOverlayProps = {
@@ -107,7 +108,7 @@ export function TimelineOverlay({ items, onSelectMoment }: TimelineOverlayProps)
         disabled={isOpen}
         onClick={() => setIsOpen(true)}
       >
-        INDEX
+        Index
       </button>
 
       <div
@@ -125,7 +126,7 @@ export function TimelineOverlay({ items, onSelectMoment }: TimelineOverlayProps)
           className="timeline-close"
           onClick={() => setIsOpen(false)}
         >
-          CLOSE
+          Close
         </button>
 
         <nav className="timeline-panel" aria-label="Moments by date">
@@ -144,7 +145,8 @@ export function TimelineOverlay({ items, onSelectMoment }: TimelineOverlayProps)
                           aria-current={activeId === item.id ? "true" : undefined}
                           onClick={() => navigateToMoment(item)}
                         >
-                          {item.date.slice(8, 10)}
+                          <span className="timeline-date-day">{item.date.slice(8, 10)}</span>
+                          <span className="timeline-date-title">{item.title}</span>
                         </button>
                       </li>
                     ))}

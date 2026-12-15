@@ -20,6 +20,7 @@ const rhythm: Spread["kind"][] = [
 
 export function PhotoSequence({ photos, priority = false }: PhotoSequenceProps) {
   const spreads = createSpreads(photos);
+  const total = String(photos.length).padStart(2, "0");
 
   return (
     <div className="photo-sequence">
@@ -78,6 +79,9 @@ export function PhotoSequence({ photos, priority = false }: PhotoSequenceProps) 
                   decoding="async"
                 />
               </picture>
+              <figcaption className="photo-number">
+                {String(photos.indexOf(photo) + 1).padStart(2, "0")} / {total}
+              </figcaption>
             </figure>
           ))}
         </div>
