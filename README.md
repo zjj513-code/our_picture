@@ -1,5 +1,7 @@
 # Our Pictures
 
+[中文项目介绍](docs/INTRODUCTION.zh-CN.md)
+
 A private-admin, public photography archive deployed on AWS with no always-on
 application server or database.
 
