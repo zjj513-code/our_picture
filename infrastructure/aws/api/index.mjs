@@ -10,6 +10,7 @@ import {
   QueryCommand,
   ScanCommand,
   UpdateCommand,
+  TransactWriteCommand,
 } from "@aws-sdk/lib-dynamodb";
 import {
   DeleteObjectsCommand,
@@ -78,7 +79,6 @@ export async function handler(event) {
       }
       if (method === "DELETE") {
         await deleteMoment(id);
-        await writeSiteData();
         return json(200, { ok: true });
       }
     }
@@ -95,6 +95,7 @@ export async function handler(event) {
       }
       const now = new Date().toISOString();
       await ddb.send(new UpdateCommand({ TableName: table(), Key: momentKey(id),
+        ConditionExpression: "attribute_exists(pk) AND attribute_not_exists(pendingRemoval)",
         UpdateExpression: "SET #status = :status, publishedAt = :publishedAt, updatedAt = :now",
         ExpressionAttributeNames: { "#status": "status" },
         ExpressionAttributeValues: { ":status": status, ":publishedAt": status === "published" ? now : null, ":now": now },
@@ -122,7 +123,7 @@ export async function handler(event) {
 
     match = path.match(/^\/api\/admin\/moments\/([A-Za-z0-9-]{1,36})\/photos\/reorder$/);
     if (method === "PUT" && match) {
-      await reorderPhotos(recordId(match[1]), body(event).order);
+      await arrangePhotos(recordId(match[1]), body(event), true);
       await writeSiteData();
       return json(200, { ok: true });
     }
@@ -137,11 +138,14 @@ export async function handler(event) {
     match = path.match(/^\/api\/admin\/moments\/([A-Za-z0-9-]{1,36})\/photos\/([A-Za-z0-9-]{1,36})$/);
     if (method === "DELETE" && match) {
       await removePhoto(recordId(match[1]), recordId(match[2]));
-      await writeSiteData();
       return json(200, { ok: true });
     }
     throw new HttpError(404, "找不到请求的接口。");
   } catch (error) {
+    if (error.name === "ConditionalCheckFailedException" ||
+        (error.name === "TransactionCanceledException" && error.CancellationReasons?.some(r => r.Code === "ConditionalCheckFailed"))) {
+      return json(409, { error: "照片或排版已变化，请刷新后再保存。" });
+    }
     if (error instanceof HttpError) return json(error.status, { error: error.message });
     console.error("API request failed", error);
     return json(500, { error: "服务暂时不可用。" });
@@ -195,9 +199,9 @@ async function listMomentSummaries() {
 }
 
 async function getMoment(id) {
-  const { Item: meta } = await ddb.send(new GetCommand({ TableName: table(), Key: momentKey(id) }));
+  const { Item: meta } = await ddb.send(new GetCommand({ TableName: table(), Key: momentKey(id), ConsistentRead: true }));
   if (!meta) return null;
-  return publicMoment(meta, await photoItems(id));
+  return adminMoment(meta, await photoItems(id));
 }
 
 async function updateMoment(id, input) {
@@ -227,7 +231,12 @@ async function initializeUploads(momentId, payload) {
       status: "pending", processingError: null, processedAt: null, width: null, height: null, altText: null,
       sortOrder: sortOrder++, createdAt: new Date().toISOString(),
     };
-    await ddb.send(new PutCommand({ TableName: table(), Item: photo }));
+    await ddb.send(new TransactWriteCommand({ TransactItems: [
+      { Update: { TableName: table(), Key: momentKey(momentId),
+        ConditionExpression: "attribute_exists(pk) AND attribute_not_exists(pendingRemoval)",
+        UpdateExpression: "SET photoEpoch = :epoch", ExpressionAttributeValues: { ":epoch": randomUUID() } } },
+      { Put: { TableName: table(), Item: photo, ConditionExpression: "attribute_not_exists(pk)" } },
+    ] }));
     try {
       uploads.push({ clientId: file.clientId, photoId, upload: await signedUpload(photo) });
     } catch {
@@ -271,6 +280,7 @@ async function reconcile(momentId) {
     }
     if (result.status === "ready" && result.webKey === photo.webKey && result.thumbnailKey === photo.thumbnailKey) {
       await ddb.send(new UpdateCommand({ TableName: table(), Key: photoKey(momentId, photo.id),
+        ConditionExpression: "attribute_exists(pk)",
         UpdateExpression: "SET #status = :ready, width = :width, height = :height, processedAt = :at, processingError = :none",
         ExpressionAttributeNames: { "#status": "status" }, ExpressionAttributeValues: { ":ready": "ready", ":width": result.width, ":height": result.height, ":at": result.processedAt, ":none": null },
       }));
@@ -284,65 +294,131 @@ async function reconcile(momentId) {
   return outcomes;
 }
 
-async function reorderPhotos(momentId, order) {
-  if (!Array.isArray(order) || new Set(order).size !== order.length) throw new HttpError(400, "照片顺序无效。");
-  const existing = await photoItems(momentId);
-  if (order.length !== existing.length || order.some((id) => !existing.some((photo) => photo.id === id))) throw new HttpError(400, "照片顺序必须包含全部照片。");
-  await Promise.all(order.map((id, sortOrder) => ddb.send(new UpdateCommand({ TableName: table(), Key: photoKey(momentId, id), UpdateExpression: "SET sortOrder = :value", ExpressionAttributeValues: { ":value": sortOrder } }))));
+// Store the entire layout on META. One conditional update covers all 500 photos.
+// Old rows remain readable without migration. Membership changes also invalidate
+// a concurrent write between reading the photos and committing the new layout.
+function currentPhotos(moment) {
+  return {
+    ConditionExpression: "attribute_exists(pk) AND attribute_not_exists(pendingRemoval) AND " +
+      (moment.layoutVersion !== undefined ? "layoutVersion = :previous" : "attribute_not_exists(layoutVersion)") +
+      (moment.photoEpoch ? " AND photoEpoch = :epoch" : " AND attribute_not_exists(photoEpoch)"),
+    ExpressionAttributeValues: {
+      ...(moment.layoutVersion !== undefined ? { ":previous": moment.layoutVersion } : {}),
+      ...(moment.photoEpoch ? { ":epoch": moment.photoEpoch } : {}),
+    },
+  };
 }
 
-// Saves order and per-photo layout together. Photos without a stored layout
-// (all records created before layouts existed) are read as "auto".
-async function arrangePhotos(momentId, payload) {
-  if (!await getMoment(momentId)) throw new HttpError(404, "找不到这条记录。");
-  const existing = await photoItems(momentId);
-  const arrangement = validateArrangement(payload, existing.map(({ id }) => id));
-  const current = new Map(existing.map((item) => [item.id, item]));
-  await Promise.all(arrangement.map(({ id, sortOrder, layout }) => {
-    const item = current.get(id);
-    if (item.sortOrder === sortOrder && (layout === undefined || normalizeLayout(item.layout) === layout)) return null;
-    return ddb.send(new UpdateCommand({ TableName: table(), Key: photoKey(momentId, id),
-      UpdateExpression: layout === undefined ? "SET sortOrder = :order" : "SET sortOrder = :order, layout = :layout",
-      ConditionExpression: "attribute_exists(pk)",
-      ExpressionAttributeValues: layout === undefined ? { ":order": sortOrder } : { ":order": sortOrder, ":layout": layout },
-    })).catch((error) => {
-      if (error.name === "ConditionalCheckFailedException") throw new HttpError(409, "照片列表已变化，请刷新后再保存。");
-      throw error;
-    });
+async function arrangePhotos(momentId, payload, reorderOnly = false) {
+  const moment = await getMoment(momentId);
+  if (!moment) throw new HttpError(404, "找不到这条记录。");
+  if (moment.pendingRemoval) throw new HttpError(409, "请先完成上一次删除。");
+  const photos = moment.photos;
+  const order = validateArrangement(reorderOnly ? { order: payload?.order } : payload, photos.map(p => p.id));
+  const byId = new Map(photos.map(p => [p.id, p]));
+  const next = order.map(({ id, layout }) => ({ id, layout: layout ?? byId.get(id).layout }));
+  // A retry after a successful database write may only need to republish.
+  if (next.every(({ id, layout }, i) => photos[i].id === id && photos[i].layout === layout)) return;
+  const version = moment.layoutVersion ?? 0;
+  if ((!reorderOnly || payload.version !== undefined) && (payload.version ?? 0) !== version) {
+    throw new HttpError(409, "排版已被其他页面修改，请刷新后核对。");
+  }
+  const check = currentPhotos(moment);
+  await ddb.send(new UpdateCommand({
+    TableName: table(), Key: momentKey(momentId), ConditionExpression: check.ConditionExpression,
+    UpdateExpression: "SET photoArrangement = :arrangement, layoutVersion = :version",
+    ExpressionAttributeValues: { ...check.ExpressionAttributeValues, ":arrangement": next, ":version": version + 1 },
   }));
+}
+
+// Unpublish first. The marker and all remaining object keys survive failures,
+// so repeating DELETE resumes the same request even after a Lambda timeout.
+async function beginRemoval(moment, target) {
+  if (moment.pendingRemoval && moment.pendingRemoval !== target) {
+    throw new HttpError(409, "上一次删除尚未完成，请先重试原操作。");
+  }
+  if (!moment.pendingRemoval) {
+    const check = currentPhotos(moment);
+    await ddb.send(new UpdateCommand({
+      TableName: table(), Key: momentKey(moment.id),
+      ConditionExpression: check.ConditionExpression + " AND #status = :status",
+      ExpressionAttributeNames: { "#status": "status" },
+      UpdateExpression: "SET pendingRemoval = :target",
+      ExpressionAttributeValues: { ...check.ExpressionAttributeValues, ":target": target, ":status": moment.status },
+    }));
+  }
+  await writeSiteData();
 }
 
 async function removePhoto(momentId, photoId) {
   const moment = await getMoment(momentId);
   if (!moment) throw new HttpError(404, "找不到这条记录。");
-  const photo = moment.photos.find(({ id }) => id === photoId);
+  const photo = moment.photos.find(p => p.id === photoId);
   if (!photo) throw new HttpError(404, "找不到这张照片。");
-  if (moment.status === "published" && photo.status === "ready" && moment.photos.filter(({ status }) => status === "ready").length === 1) {
+  if (moment.status === "published" && photo.status === "ready" && moment.photos.filter(p => p.status === "ready").length === 1) {
     throw new HttpError(409, "请先将记录转回草稿，再移除最后一张已就绪的照片。");
   }
-  await deletePhotoObjects(photo);
-  await ddb.send(new DeleteCommand({ TableName: table(), Key: photoKey(momentId, photoId) }));
-  const remaining = (await photoItems(momentId)).sort((a, b) => a.sortOrder - b.sortOrder);
-  await Promise.all(remaining.map((item, sortOrder) => ddb.send(new UpdateCommand({ TableName: table(), Key: photoKey(momentId, item.id), UpdateExpression: "SET sortOrder = :value", ExpressionAttributeValues: { ":value": sortOrder } }))));
+  await beginRemoval(moment, photoId);
+  await deletePhotoObjects([photo]);
+  const remaining = moment.photos.filter(p => p.id !== photoId).map(({ id, layout }) => ({ id, layout }));
+  await ddb.send(new TransactWriteCommand({ TransactItems: [
+    { Update: { TableName: table(), Key: momentKey(momentId),
+      ConditionExpression: "pendingRemoval = :target",
+      UpdateExpression: "SET photoArrangement = :arrangement, photoEpoch = :epoch REMOVE pendingRemoval",
+      ExpressionAttributeValues: { ":target": photoId, ":arrangement": remaining, ":epoch": randomUUID() } } },
+    { Delete: { TableName: table(), Key: photoKey(momentId, photoId) } },
+  ] }));
 }
+
+const incomplete = () => new HttpError(503, "删除尚未完成，已保留进度，请重试原操作。");
+const backoff = attempt => new Promise(resolve => setTimeout(resolve, 50 * 2 ** attempt));
 
 async function deleteMoment(id) {
   const moment = await getMoment(id);
   if (!moment) throw new HttpError(404, "找不到这条记录。");
-  if (moment.photos.some(({ status }) => status === "pending" || status === "processing")) throw new HttpError(409, "仍有照片正在上传或处理。");
-  for (const photo of moment.photos) await deletePhotoObjects(photo);
-  const keys = [momentKey(id), ...moment.photos.map(({ id: photoId }) => photoKey(id, photoId))];
-  for (let offset = 0; offset < keys.length; offset += 25) {
-    await ddb.send(new BatchWriteCommand({ RequestItems: { [table()]: keys.slice(offset, offset + 25).map((Key) => ({ DeleteRequest: { Key } })) } }));
+  if (moment.photos.some(p => p.status === "pending" || p.status === "processing")) throw new HttpError(409, "仍有照片正在上传或处理。");
+  await beginRemoval(moment, "*");
+  await deletePhotoObjects(moment.photos);
+  // Keep META until every photo row has gone. BatchWrite can partially succeed.
+  for (let offset = 0; offset < moment.photos.length; offset += 25) {
+    let batch = moment.photos.slice(offset, offset + 25).map(photo => ({ DeleteRequest: { Key: photoKey(id, photo.id) } }));
+    for (let attempt = 0; batch.length; attempt++) {
+      if (attempt === 4) throw incomplete();
+      if (attempt) await backoff(attempt - 1);
+      const result = await ddb.send(new BatchWriteCommand({ RequestItems: { [table()]: batch } }));
+      batch = result.UnprocessedItems?.[table()] ?? [];
+    }
+  }
+  await ddb.send(new DeleteCommand({ TableName: table(), Key: momentKey(id),
+    ConditionExpression: "pendingRemoval = :target", ExpressionAttributeValues: { ":target": "*" } }));
+}
+
+async function deleteKeys(Bucket, keys) {
+  for (let offset = 0; offset < keys.length; offset += 1000) {
+    let Objects = keys.slice(offset, offset + 1000).map(Key => ({ Key }));
+    for (let attempt = 0; Objects.length; attempt++) {
+      if (attempt === 4) throw incomplete();
+      if (attempt) await backoff(attempt - 1);
+      const { Errors = [] } = await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Quiet: true, Objects } }));
+      if (Errors.some(e => !Objects.some(o => o.Key === e.Key))) throw incomplete();
+      const failed = new Set(Errors.map(e => e.Key));
+      Objects = Objects.filter(o => failed.has(o.Key));
+    }
   }
 }
 
-async function deletePhotoObjects(photo) {
-  if (!photo.originalKey.startsWith(`originals/moments/${photo.momentId}/photos/${photo.id}/`)) return;
-  await Promise.all([
-    s3.send(new DeleteObjectsCommand({ Bucket: originalsBucket(), Delete: { Quiet: true, Objects: [{ Key: photo.originalKey }, { Key: `processing-results/${photo.id}.json` }] } })),
-    s3.send(new DeleteObjectsCommand({ Bucket: webBucket(), Delete: { Quiet: true, Objects: [photo.webKey, photo.thumbnailKey].filter(Boolean).map((Key) => ({ Key })) } })),
-  ]);
+async function deletePhotoObjects(photos) {
+  const originals = [], derivatives = [];
+  for (const photo of photos) {
+    const prefix = `moments/${photo.momentId}/photos/${photo.id}/`;
+    if (!photo.originalKey?.startsWith("originals/" + prefix) || !photo.webKey?.startsWith(prefix) ||
+        (photo.thumbnailKey && !photo.thumbnailKey.startsWith(prefix))) throw incomplete();
+    originals.push(photo.originalKey, `processing-results/${photo.id}.json`);
+    derivatives.push(photo.webKey);
+    if (photo.thumbnailKey) derivatives.push(photo.thumbnailKey);
+  }
+  await deleteKeys(webBucket(), derivatives);
+  await deleteKeys(originalsBucket(), originals);
 }
 
 async function signedUpload(photo) {
@@ -357,6 +433,7 @@ async function signedUpload(photo) {
 
 async function setPhotoStatus(photo, status, error) {
   await ddb.send(new UpdateCommand({ TableName: table(), Key: photoKey(photo.momentId, photo.id),
+    ConditionExpression: "attribute_exists(pk)",
     UpdateExpression: "SET #status = :status, processingError = :error",
     ExpressionAttributeNames: { "#status": "status" }, ExpressionAttributeValues: { ":status": status, ":error": error },
   }));
@@ -377,17 +454,36 @@ async function processingResult(photoId) {
 }
 
 async function writeSiteData() {
-  const metas = (await scanEntity("moment")).filter(({ status }) => status === "published");
-  const moments = (await Promise.all(metas.map(async (meta) => publicMoment(meta, (await photoItems(meta.id)).filter(({ status }) => status === "ready")))))
-    .filter(({ photos }) => photos.length).sort(sortMoments);
-  await s3.send(new PutObjectCommand({ Bucket: webBucket(), Key: "site-data.json", Body: JSON.stringify({ moments }), ContentType: "application/json; charset=utf-8", CacheControl: "no-store" }));
+  // Read the current manifest BEFORE scanning. A delayed publisher cannot
+  // overwrite a more recent publication without rebuilding from fresh rows.
+  const target = { Bucket: webBucket(), Key: "site-data.json" };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let etag;
+    try {
+      etag = (await s3.send(new HeadObjectCommand(target))).ETag;
+    } catch (error) {
+      if (error.$metadata?.httpStatusCode !== 404 && error.$metadata?.httpStatusCode !== 403 && error.name !== "NotFound") throw error;
+    }
+    const metas = (await scanEntity("moment")).filter(m => m.status === "published" && m.pendingRemoval !== "*");
+    const moments = (await Promise.all(metas.sort(sortMoments).map(async meta => publicMoment(meta, await photoItems(meta.id)))))
+      .filter(m => m.photos.length);
+    try {
+      await s3.send(new PutObjectCommand({ ...target, Body: JSON.stringify({ moments }),
+        ...(etag ? { IfMatch: etag } : { IfNoneMatch: "*" }),
+        ContentType: "application/json; charset=utf-8", CacheControl: "no-store" }));
+      return;
+    } catch (error) {
+      if (![409, 412].includes(error.$metadata?.httpStatusCode)) throw error;
+    }
+  }
+  throw new HttpError(503, "公开清单更新冲突，请重试。");
 }
 
 async function scanEntity(entity) {
   const items = [];
   let ExclusiveStartKey;
   do {
-    const result = await ddb.send(new ScanCommand({ TableName: table(), ExclusiveStartKey,
+    const result = await ddb.send(new ScanCommand({ TableName: table(), ConsistentRead: true, ExclusiveStartKey,
       FilterExpression: "#entity = :entity", ExpressionAttributeNames: { "#entity": "entity" }, ExpressionAttributeValues: { ":entity": entity },
     }));
     items.push(...(result.Items ?? [])); ExclusiveStartKey = result.LastEvaluatedKey;
@@ -396,8 +492,16 @@ async function scanEntity(entity) {
 }
 
 async function photoItems(momentId) {
-  const result = await ddb.send(new QueryCommand({ TableName: table(), KeyConditionExpression: "pk = :pk AND begins_with(sk, :photo)", ExpressionAttributeValues: { ":pk": `MOMENT#${momentId}`, ":photo": "PHOTO#" } }));
-  return result.Items ?? [];
+  const items = [];
+  let ExclusiveStartKey;
+  do {
+    const result = await ddb.send(new QueryCommand({ TableName: table(), ConsistentRead: true, ExclusiveStartKey,
+      KeyConditionExpression: "pk = :pk AND begins_with(sk, :photo)",
+      ExpressionAttributeValues: { ":pk": `MOMENT#${momentId}`, ":photo": "PHOTO#" } }));
+    items.push(...(result.Items ?? []));
+    ExclusiveStartKey = result.LastEvaluatedKey;
+  } while (ExclusiveStartKey);
+  return items;
 }
 
 async function photoItem(momentId, photoId) {
@@ -406,16 +510,26 @@ async function photoItem(momentId, photoId) {
 }
 
 function publicMoment(meta, items) {
+  const { id, date, title, location, caption, photos } = adminMoment(meta, items.filter(p => p.id !== meta.pendingRemoval));
+  return { id, date, title, location, caption, photos: photos
+    .filter(p => p.status === "ready")
+    .map(({ id, layout, webUrl, thumbnailUrl, width, height, altText, sortOrder }) =>
+      ({ id, layout, webUrl, thumbnailUrl, width, height, altText, sortOrder })) };
+}
+
+function adminMoment(meta, items) {
+  const positions = new Map((meta.photoArrangement ?? []).map(({ id, layout }, index) => [id, { layout, index }]));
+  const position = p => positions.get(p.id)?.index ?? positions.size + p.sortOrder;
   const moment = stripInternal(meta);
-  return { ...moment, photos: items.sort((a, b) => a.sortOrder - b.sortOrder).map((item) => {
+  return { ...moment, photos: items.sort((a, b) => position(a) - position(b)).map((item, sortOrder) => {
     const photo = stripInternal(item);
-    return { ...photo, layout: normalizeLayout(photo.layout), webUrl: objectPath(photo.webKey), thumbnailUrl: photo.thumbnailKey ? objectPath(photo.thumbnailKey) : null };
+    return { ...photo, sortOrder, layout: normalizeLayout(positions.get(item.id)?.layout ?? photo.layout), webUrl: objectPath(photo.webKey), thumbnailUrl: photo.thumbnailKey ? objectPath(photo.thumbnailKey) : null };
   }) };
 }
 
 function stripInternal(item) {
   const result = { ...item };
-  delete result.pk; delete result.sk; delete result.entity;
+  delete result.pk; delete result.sk; delete result.entity; delete result.photoArrangement;
   return result;
 }
 

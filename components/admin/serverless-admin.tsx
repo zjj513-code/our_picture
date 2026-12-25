@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { Activity, FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { MomentSection } from "@/components/moment-section";
 import { PhotoOrderEditor } from "@/components/admin/photo-order-editor";
@@ -56,7 +56,8 @@ export function ServerlessAdmin() {
 
   const refreshMoment = async () => {
     if (!moment) return;
-    setMoment(await api<Moment>(`/api/admin/moments/${moment.id}`));
+    const fresh = await api<Moment>(`/api/admin/moments/${moment.id}`);
+    setMoment(current => current?.id === fresh.id && (current.layoutVersion ?? 0) <= (fresh.layoutVersion ?? 0) ? fresh : current);
     await loadList();
   };
 
@@ -106,7 +107,8 @@ export function ServerlessAdmin() {
               await openMoment(id);
             }}
           />
-        ) : view === "preview" && moment ? (
+        ) : null}
+        {view === "preview" && moment ? (
           <>
             <div className="admin-heading-row">
               <div><h1 className="admin-title">预览</h1><p className="admin-subtitle">显示已保存的内容，仅包含已就绪的照片。</p></div>
@@ -120,8 +122,12 @@ export function ServerlessAdmin() {
             </div>
             <div className="admin-preview-page" lang="en"><MomentSection moment={{ ...moment, photos: moment.photos.filter(({ status }) => status === "ready") }} variant={previewMode} priority /></div>
           </>
-        ) : moment ? (
-          <>
+        ) : null}
+        {moment && (view === "edit" || view === "preview") ? (
+          <Activity mode={view === "edit" ? "visible" : "hidden"}>
+            {moment.pendingRemoval ? <p className="admin-error" role="alert">
+              {moment.pendingRemoval === "*" ? "删除记录尚未完成，请重新点击永久删除记录。" : "有照片尚未删除完成，请重试移除对应照片。"}
+            </p> : null}
             <MomentEditor
               title="编辑记录"
               moment={moment}
@@ -135,8 +141,10 @@ export function ServerlessAdmin() {
               }}
               onDelete={async () => {
                 if (!window.confirm("永久删除这条记录和其中的照片？")) return;
-                await api(`/api/admin/moments/${moment.id}`, { method: "DELETE" });
-                setMoment(null); setView("list"); await loadList();
+                try {
+                  await api(`/api/admin/moments/${moment.id}`, { method: "DELETE" });
+                  setMoment(null); setView("list"); await loadList();
+                } catch (error) { setMessage(errorMessage(error)); }
               }}
             />
             <section className="admin-section">
@@ -146,10 +154,10 @@ export function ServerlessAdmin() {
             <section className="admin-section">
               <h2 className="admin-section-title"><span>03</span> 照片顺序与排版</h2><p className="admin-copy admin-section-help">拖动照片或使用上移、下移调整顺序，为每张选择排版，右侧示意图实时更新；保存后预览与公开站一致。</p>
               {moment.photos.length ? (
-                <PhotoOrderEditor key={moment.photos.map(({ id, sortOrder, layout }) => `${id}:${sortOrder}:${layout ?? "auto"}`).join("|")} momentId={moment.id} initialPhotos={moment.photos} cover={isCover} onChanged={refreshMoment} />
+                <PhotoOrderEditor key={moment.id} version={moment.layoutVersion ?? 0} pendingRemoval={moment.pendingRemoval} momentId={moment.id} initialPhotos={moment.photos} cover={isCover} onChanged={refreshMoment} />
               ) : <p className="admin-empty">还没有照片。</p>}
             </section>
-          </>
+          </Activity>
         ) : null}
       </main>
     </div>

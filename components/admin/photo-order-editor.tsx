@@ -32,11 +32,15 @@ type EditorPhoto = AdminPhotoItem & { layout: PhotoLayout };
 
 export function PhotoOrderEditor({
   momentId,
+  version,
+  pendingRemoval,
   initialPhotos,
   cover,
   onChanged,
 }: {
   momentId: string;
+  version: number;
+  pendingRemoval?: string;
   initialPhotos: AdminPhotoItem[];
   /** Whether this Moment is (or would be) the newest one, i.e. its first photo is the page cover. */
   cover: boolean;
@@ -46,7 +50,15 @@ export function PhotoOrderEditor({
     () => initialPhotos.map((photo) => ({ ...photo, layout: normalizeLayout(photo.layout) })),
     [initialPhotos],
   );
-  const [photos, setPhotos] = useState<EditorPhoto[]>(initial);
+  // Only order and layout are editable. Always use fresh upload status and URLs.
+  const [draft, setDraft] = useState<{ version: number; rows: Pick<EditorPhoto, "id" | "layout">[] } | null>(null);
+  const current = new Map(initial.map(photo => [photo.id, photo]));
+  const photos = draft ? draft.rows.flatMap(({ id, layout }) => {
+    const photo = current.get(id);
+    if (!photo) return [];
+    current.delete(id);
+    return [{ ...photo, layout }];
+  }).concat([...current.values()]) : initial;
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
@@ -59,29 +71,36 @@ export function PhotoOrderEditor({
     photos.length !== initial.length ||
     photos.some((photo, index) => photo.id !== initial[index]?.id || photo.layout !== initial[index]?.layout);
 
+  const edit = (next: EditorPhoto[]) => {
+    if (saving) return;
+    setMessage("");
+    const rows = next.map(({ id, layout }) => ({ id, layout }));
+    setDraft(rows.every((row, i) => row.id === initial[i]?.id && row.layout === initial[i]?.layout)
+      ? null : { rows, version: draft?.version ?? version });
+  };
   const move = (from: number, to: number) => {
     if (to < 0 || to >= photos.length) return;
-    setPhotos((current) => {
-      const next = [...current];
-      const [item] = next.splice(from, 1);
-      next.splice(to, 0, item);
-      return next;
-    });
+    const next = [...photos];
+    const [item] = next.splice(from, 1);
+    next.splice(to, 0, item);
+    edit(next);
   };
 
   const setLayout = (id: string, layout: PhotoLayout) =>
-    setPhotos((current) => current.map((photo) => (photo.id === id ? { ...photo, layout } : photo)));
+    edit(photos.map(photo => photo.id === id ? { ...photo, layout } : photo));
 
   const save = async () => {
     setSaving(true);
     setMessage("保存中…");
     try {
       await request(`/api/admin/moments/${momentId}/photos/arrangement`, "PUT", {
+        version: draft?.version ?? version,
         order: photos.map(({ id }) => id),
         layouts: Object.fromEntries(photos.map(({ id, layout }) => [id, layout])),
       });
-      setMessage("已保存");
       await onChanged();
+      setDraft(null);
+      setMessage("已保存");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "保存失败。");
     } finally {
@@ -91,6 +110,7 @@ export function PhotoOrderEditor({
 
   const remove = async (photoId: string) => {
     if (!window.confirm("永久移除这张照片？")) return;
+    setSaving(true);
     setMessage("移除中…");
     try {
       await request(`/api/admin/moments/${momentId}/photos/${photoId}`, "DELETE");
@@ -98,7 +118,7 @@ export function PhotoOrderEditor({
       setMessage("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "移除失败。");
-    }
+    } finally { setSaving(false); }
   };
 
   return (
@@ -133,6 +153,7 @@ export function PhotoOrderEditor({
                   <span className="admin-layout-label">排版</span>
                   <select
                     className="admin-layout-select"
+                    disabled={saving}
                     value={photo.layout}
                     aria-describedby={`${photo.id}-placement`}
                     onChange={(event) => setLayout(photo.id, normalizeLayout(event.target.value))}
@@ -151,7 +172,7 @@ export function PhotoOrderEditor({
               <div className="admin-photo-controls">
                 <button className="admin-button" type="button" disabled={index === 0} onClick={() => move(index, index - 1)}>上移</button>
                 <button className="admin-button" type="button" disabled={index === photos.length - 1} onClick={() => move(index, index + 1)}>下移</button>
-                <button className="admin-button admin-button--danger" type="button" onClick={() => remove(photo.id)}>移除</button>
+                <button className="admin-button admin-button--danger" type="button" disabled={saving} onClick={() => remove(photo.id)}>{pendingRemoval === photo.id ? "重试移除" : "移除"}</button>
               </div>
             </li>
           ))}

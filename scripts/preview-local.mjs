@@ -21,7 +21,14 @@ createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
     const path = decodeURIComponent(url.pathname);
-    if (path === '/site-data.json') return send(res, 200, { moments: records.filter((m) => m.status === 'published').map((m) => ({ ...m, photos: m.photos.filter((p) => p.status === 'ready').map(withLayout) })).filter((m) => m.photos.length) });
+    if (path === '/site-data.json') {
+      const moments = records.filter(m => m.status === 'published').map(({id,date,title,location,caption,photos}) => ({
+        id,date,title,location,caption,
+        photos: photos.filter(p => p.status === 'ready').map(withLayout).map(({id,layout,webUrl,thumbnailUrl,width,height,altText,sortOrder}) =>
+          ({id,layout,webUrl,thumbnailUrl,width,height,altText,sortOrder})),
+      })).filter(m => m.photos.length);
+      return send(res, 200, { moments });
+    }
     if (path.startsWith('/api/')) {
       if (req.headers.origin && req.headers.origin !== `http://127.0.0.1:${port}` && req.headers.origin !== `http://localhost:${port}`) return send(res, 403, { error: '仅允许本地预览操作。' });
       if (path === '/api/auth/logout') { signedIn = false; return send(res, 200, {}); }
@@ -49,12 +56,15 @@ createServer(async (req, res) => {
         if (!Array.isArray(order) || new Set(order).size !== order.length || !layouts || typeof layouts !== 'object' || Array.isArray(layouts)) return send(res, 400, { error: '照片排版无效。' });
         if (order.length !== item.photos.length || order.some((id) => !item.photos.some((p) => p.id === id)) || Object.keys(layouts).some((id) => !order.includes(id))) return send(res, 409, { error: '照片列表已变化，请刷新后再保存。' });
         if (Object.values(layouts).some((value) => !layoutNames.includes(value))) return send(res, 400, { error: '排版选项无效。' });
+        if ((input.version ?? 0) !== (item.layoutVersion ?? 0)) return send(res, 409, { error: '排版已被其他页面修改，请刷新后核对。' });
+        item.layoutVersion = (item.layoutVersion ?? 0) + 1;
         item.photos = order.map((id, index) => {
           const photo = item.photos.find((p) => p.id === id);
           return { ...photo, sortOrder: index, layout: Object.hasOwn(layouts, id) ? layouts[id] : withLayout(photo).layout };
         });
       } else if (path.endsWith('/reorder')) {
         if (!Array.isArray(input.order) || input.order.length !== item.photos.length || new Set(input.order).size !== item.photos.length || input.order.some((id) => !item.photos.some((p) => p.id === id))) return send(res, 400, { error: '无效照片顺序。' });
+        item.layoutVersion = (item.layoutVersion ?? 0) + 1;
         item.photos = input.order.map((id, index) => ({ ...item.photos.find((p) => p.id === id), sortOrder: index }));
       } else if (req.method === 'DELETE' && parts.length === 6) item.photos = item.photos.filter((p) => p.id !== parts[5]);
       else if (req.method === 'DELETE' && parts.length === 4) records = records.filter((m) => m !== item);

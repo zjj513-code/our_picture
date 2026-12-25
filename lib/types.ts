@@ -36,5 +36,7 @@ export type Moment = {
   publishedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  layoutVersion?: number;
+  pendingRemoval?: string;
   photos: Photo[];
 };

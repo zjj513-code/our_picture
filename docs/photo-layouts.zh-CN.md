@@ -20,6 +20,10 @@
 - 被覆盖而不生效的设置会以红字提示。
 
 接口：`PUT /api/admin/moments/{id}/photos/arrangement`，请求体
-`{ "order": [全部照片 id], "layouts": { "<photoId>": "auto|large|small|pair|portrait|series" } }`。
+`{ "version": 0, "order": [全部照片 id], "layouts": { "<photoId>": "auto|large|small|pair|portrait|series" } }`。
 `order` 必须完整列出当前全部照片，否则返回 409（列表已变化，请刷新）；未知排版值返回 400。
-旧接口 `PUT …/photos/reorder` 保持不变，且不会清除已保存的排版。
+请求中的 `version` 来自后台读取记录时返回的 `layoutVersion`，老记录缺省为 0。照片集合或排版版本冲突会返回 409，请重新核对。已写入但公开清单更新失败时，重试同样内容只更新清单。旧接口 `PUT …/photos/reorder` 只改顺序，保留排版，旧调用方没有传入版本时仍按原有语义处理。
+
+整组顺序和排版保存在记录的 `photoArrangement` 中，按照片 ID 合并原数据。照片行内的旧字段仅用于还没有整组排版的照片。发布时需一起更新后台和 API，并重新生成公开清单。回退时应保留可读取新字段的 API，否则旧 API 只能看到此前的排序。
+
+进入预览只显示已保存的内容，返回编辑时保留本页草稿。重新加载页面前请先保存。删除过程中，站点先撤下对应内容，后台保留删除进度。若提示未完成，请重试同一次移除或删除。
